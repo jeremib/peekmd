@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>peekmd</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<nav id="pk-outline" aria-label="Outline" hidden></nav>
+<form id="pk-find" role="search" hidden>
+<input id="pk-query" type="text" aria-label="Find in document" placeholder="Find" autocomplete="off" autocorrect="off" spellcheck="false">
+<output id="pk-count"></output>
+<button type="button" id="pk-prev" aria-label="Previous match">↑</button>
+<button type="button" id="pk-next" aria-label="Next match">↓</button>
+<button type="button" id="pk-done" aria-label="Close find">×</button>
+</form>
+<div id="pk-toast" role="status" hidden></div>
+<main id="pk-doc">{{content}}</main>
+</body>
+</html>
