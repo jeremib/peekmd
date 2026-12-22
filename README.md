@@ -30,6 +30,10 @@ To build a macOS app that can open Markdown files from Finder:
 ./scripts/bundle-macos.sh   # creates target/peekmd.app
 ```
 
+Set `SANDBOX=1` to apply the App Sandbox, as the Mac App Store requires. The
+sandboxed app asks once for access to a folder before it shows local images or
+follows links there.
+
 The app is developed on macOS. Linux and Windows are supported in the code but
 have had little real use so far; reports are welcome.
 
