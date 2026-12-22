@@ -8,7 +8,8 @@ app=target/peekmd.app
 
 cargo build --release --locked
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp assets/peekmd.icns "$app/Contents/Resources/peekmd.icns"
 cp target/release/peekmd "$app/Contents/MacOS/peekmd"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -18,6 +19,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>io.github.jeremib.peekmd</string>
   <key>CFBundleName</key><string>peekmd</string>
   <key>CFBundleExecutable</key><string>peekmd</string>
+  <key>CFBundleIconFile</key><string>peekmd</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>
