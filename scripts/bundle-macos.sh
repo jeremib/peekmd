@@ -52,5 +52,10 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 # Ad-hoc signature: enough to run locally, not notarised for distribution.
-codesign --force --sign - "$app"
+# SANDBOX=1 applies the App Sandbox, as the Mac App Store requires.
+if [ "${SANDBOX:-}" = 1 ]; then
+  codesign --force --sign - --entitlements scripts/sandbox.entitlements "$app"
+else
+  codesign --force --sign - "$app"
+fi
 echo "Built $app"

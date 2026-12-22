@@ -26,10 +26,11 @@ use wry::{
 };
 
 use crate::{
-    UserEvent,
+    UserEvent, access,
     highlight::{Highlighted, Highlighter},
     links::{self, Target},
     render::{self, CodeBlock, LOCAL_PREFIX},
+    workspace,
 };
 
 const SCHEME: &str = "peek";
@@ -203,18 +204,72 @@ impl Viewer {
         }
     }
 
+    /// Asks the user to let the app into a folder. Returns true once granted.
+    pub fn ask_for_folder(&self, folder: &Path) -> bool {
+        let wanted = rfd::MessageDialog::new()
+            .set_parent(&self.window)
+            .set_title("Allow access to this folder?")
+            .set_description(format!(
+                "This document uses files in {}. To show them, choose that folder \
+                 in the next window.",
+                folder.display()
+            ))
+            .set_buttons(rfd::MessageButtons::OkCancel)
+            .show();
+        if wanted != rfd::MessageDialogResult::Ok {
+            return false;
+        }
+        let Some(chosen) = rfd::FileDialog::new()
+            .set_parent(&self.window)
+            .set_directory(folder)
+            .pick_folder()
+        else {
+            return false;
+        };
+        // The dialog can name a folder through a link, such as /tmp for
+        // /private/tmp, so compare real paths.
+        let chosen = real_path(chosen);
+        if !folder.starts_with(&chosen) {
+            self.toast("That folder does not contain these files");
+            return false;
+        }
+        access::grant(&chosen)
+    }
+
+    /// The document's folder, if it shows images the app cannot read yet.
+    pub fn locked_folder(&self) -> Option<PathBuf> {
+        let folder = base_dir(Some(self.path.as_deref().filter(|_| self.ready)?));
+        let has_images = self.html.lock().unwrap().contains(LOCAL_PREFIX);
+        (has_images && !access::covers(&folder)).then_some(folder)
+    }
+
+    /// Draws the document again, so that images are requested afresh.
+    pub fn redraw(&mut self, highlighter: &Highlighter) {
+        if let Some(path) = self.path.clone() {
+            self.load(path, None, highlighter);
+        }
+    }
+
     pub fn follow_link(&mut self, href: &str, highlighter: &Highlighter) {
         match links::resolve(href, &base_dir(self.path())) {
             Target::Markdown(path, fragment) => {
                 let path = path.canonicalize().unwrap_or(path);
+                let folder = base_dir(Some(&path));
+                let denied = matches!(
+                    std::fs::File::open(&path),
+                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied
+                );
+                if denied && !access::covers(&folder) && !self.ask_for_folder(&folder) {
+                    return;
+                }
                 self.navigate(path, fragment, highlighter);
             }
             Target::External(url) => {
-                if let Err(error) = open::that_detached(url) {
+                if let Err(error) = workspace::open_url(&url) {
                     self.toast(&format!("Could not open link: {error}"));
                 }
             }
-            Target::Reveal(path) => reveal_in_file_manager(&path),
+            Target::Reveal(path) => workspace::reveal(&path),
             Target::Missing(path) => self.toast(&format!("Not found: {}", path.display())),
             Target::Blocked => self.toast("This type of link is blocked"),
         }
@@ -467,16 +522,21 @@ fn title(path: Option<&Path>) -> String {
         .unwrap_or_else(|| "peekmd".into())
 }
 
-fn reveal_in_file_manager(path: &Path) {
-    #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open")
-        .arg("-R")
-        .arg(path)
-        .spawn();
-    #[cfg(not(target_os = "macos"))]
-    let _ = open::that_detached(if path.is_dir() {
-        path
-    } else {
-        path.parent().unwrap_or(path)
-    });
+fn real_path(path: PathBuf) -> PathBuf {
+    path.canonicalize().unwrap_or(path)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linked_folder_names_match_the_real_one() {
+        let root = std::env::temp_dir().join(format!("peekmd-link-{}", std::process::id()));
+        let (real, link) = (root.join("real"), root.join("link"));
+        fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert_eq!(real_path(link), real_path(real));
+        fs::remove_dir_all(root).unwrap();
+    }
 }

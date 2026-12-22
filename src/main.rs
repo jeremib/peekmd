@@ -1,14 +1,16 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod access;
 mod highlight;
 mod links;
 #[cfg(target_os = "macos")]
 mod menu;
 mod render;
 mod viewer;
+mod workspace;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::Read,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -56,6 +58,8 @@ struct App {
     highlighter: Highlighter,
     started: Instant,
     timing: bool,
+    /// Folders already asked about, so that declining is remembered for the run.
+    asked: HashSet<PathBuf>,
 }
 
 type EventTarget = EventLoopWindowTarget<UserEvent>;
@@ -110,8 +114,10 @@ fn main() -> ExitCode {
         highlighter: Highlighter::default(),
         started,
         timing: std::env::var_os("PEEKMD_TIMING").is_some(),
+        asked: HashSet::new(),
     };
 
+    access::restore();
     event_loop.run(move |event, target, control_flow| {
         #[cfg(target_os = "macos")]
         let _ = &menu;
@@ -133,8 +139,12 @@ fn main() -> ExitCode {
                 for path in urls.iter().filter_map(|url| url.to_file_path().ok()) {
                     app.open_file(target, path);
                 }
+                app.offer_access();
             }
-            Event::UserEvent(event) => app.handle(event, target),
+            Event::UserEvent(event) => {
+                app.handle(event, target);
+                app.offer_access();
+            }
             Event::WindowEvent {
                 window_id, event, ..
             } => match event {
@@ -171,6 +181,18 @@ impl App {
             viewer.focus();
         } else {
             self.open_window(target, Source::File(path));
+        }
+    }
+
+    /// Under the App Sandbox, asks once for each folder whose images are hidden.
+    fn offer_access(&mut self) {
+        for viewer in self.viewers.values_mut() {
+            if let Some(folder) = viewer.locked_folder()
+                && self.asked.insert(folder.clone())
+                && viewer.ask_for_folder(&folder)
+            {
+                viewer.redraw(&self.highlighter);
+            }
         }
     }
 
