@@ -1,5 +1,5 @@
 // Builds the macOS app on the Mac mini (the 'ios' agent) and keeps the .dmg
-// with the Jenkins build. Needs rustup installed for the agent's user.
+// with the Jenkins build. Installs Rust for the agent's user if it is missing.
 pipeline {
     // A workspace path without spaces.
     agent { node { label 'ios'; customWorkspace '/Users/jeremib/jenkins-agent/ws/peekmd-macos' } }
@@ -12,13 +12,20 @@ pipeline {
 
     environment {
         // Jenkins does not read the shell profile that adds cargo to PATH.
-        PATH = "${env.HOME}/.cargo/bin:${env.PATH}"
+        // The second folder is where Homebrew puts rustup.
+        PATH = "/Users/jeremib/.cargo/bin:/opt/homebrew/opt/rustup/bin:${env.PATH}"
+        RUSTUP_TOOLCHAIN = 'stable'
     }
 
     stages {
+        stage('Rust') {
+            steps {
+                sh './scripts/ci-rust.sh'
+            }
+        }
+
         stage('Test') {
             steps {
-                sh 'rustup component add clippy rustfmt'
                 sh 'cargo fmt --check'
                 sh 'cargo clippy --all-targets --locked -- -D warnings'
                 sh 'cargo test --locked'
