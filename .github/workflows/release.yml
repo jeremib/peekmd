@@ -1,0 +1,154 @@
+# Builds packages and, for a v* tag, attaches them to a GitHub release.
+# Pull requests that touch this file build and check the packages only.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [.github/workflows/release.yml, scripts/bundle-macos.sh]
+permissions:
+  contents: read
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: read
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  macos:
+    needs: version
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build universal app
+        run: |
+          ./scripts/bundle-macos.sh
+          for t in aarch64 x86_64; do cargo build --release --locked --target $t-apple-darwin; done
+          app=target/peekmd.app
+          lipo -create -output $app/Contents/MacOS/peekmd target/{aarch64,x86_64}-apple-darwin/release/peekmd
+          codesign --force --sign - $app
+          codesign --verify --strict $app
+          lipo $app/Contents/MacOS/peekmd -verify_arch arm64 x86_64
+          $app/Contents/MacOS/peekmd --version
+          mkdir -p dist stage
+          cp -R $app LICENSE-MIT LICENSE-APACHE stage/
+          ln -s /Applications stage/Applications
+          hdiutil create -volname peekmd -srcfolder stage -ov -format UDZO dist/peekmd-$VERSION-macos-universal.dmg
+      - uses: actions/upload-artifact@v7
+        with: { name: macos, path: dist/* }
+
+  linux:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, arch: x86_64, deb: amd64 }
+          - { os: ubuntu-22.04-arm, arch: aarch64, deb: arm64 }
+    runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+      DEB_ARCH: ${{ matrix.deb }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev xvfb xauth
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --release --locked
+      - name: Package
+        run: |
+          name=peekmd-$VERSION-linux-$ARCH
+          mkdir -p dist $name pkg/DEBIAN pkg/usr/bin pkg/usr/share/applications pkg/usr/share/doc/peekmd debian
+          cp target/release/peekmd README.md LICENSE-MIT LICENSE-APACHE $name/
+          tar czf dist/$name.tar.gz $name
+          install -m755 target/release/peekmd pkg/usr/bin/peekmd
+          cp LICENSE-MIT LICENSE-APACHE pkg/usr/share/doc/peekmd/
+          printf '%s\n' '[Desktop Entry]' Type=Application Name=peekmd 'Comment=Markdown viewer' \
+            'Exec=peekmd %F' Terminal=false 'MimeType=text/markdown;' 'Categories=Utility;Viewer;' \
+            > pkg/usr/share/applications/peekmd.desktop
+          touch debian/control
+          deps=$(dpkg-shlibdeps -O target/release/peekmd | sed 's/^shlibs:Depends=//')
+          printf '%s\n' 'Package: peekmd' "Version: $VERSION" "Architecture: $DEB_ARCH" \
+            'Maintainer: jeremib <jeremib@users.noreply.github.com>' "Depends: $deps" \
+            'Section: utils' 'Priority: optional' 'Homepage: https://github.com/jeremib/peekmd' \
+            'Description: A small, fast desktop Markdown viewer' > pkg/DEBIAN/control
+          dpkg-deb --root-owner-group --build pkg dist/peekmd_${VERSION}_$DEB_ARCH.deb
+      # The runner has a session bus with no desktop behind it, which makes GTK
+      # wait out several 25 second timeouts. Hiding the bus avoids that.
+      - name: Check the installed package loads a page
+        run: |
+          sudo apt-get install -y ./dist/*.deb
+          env -u DBUS_SESSION_BUS_ADDRESS -u XDG_RUNTIME_DIR PEEKMD_TIMING=1 \
+            timeout 90 xvfb-run -a peekmd README.md > run.log 2>&1 &
+          for _ in $(seq 90); do
+            grep -q "ready after" run.log && break
+            sleep 1
+          done
+          cat run.log
+          grep "ready after" run.log
+      - uses: actions/upload-artifact@v7
+        with: { name: "linux-${{ matrix.arch }}", path: dist/* }
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Build
+        shell: bash
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cargo build --release --locked
+          mkdir -p dist stage
+          cp target/release/peekmd.exe README.md LICENSE-MIT LICENSE-APACHE stage/
+          7z a dist/peekmd-$VERSION-windows-x86_64.zip ./stage/*
+      - uses: actions/upload-artifact@v7
+        with: { name: windows, path: dist/* }
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [version, macos, linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { path: dist, merge-multiple: true }
+      - name: Create the release
+        run: |
+          (cd dist && sha256sum peekmd* > SHA256SUMS)
+          cat > notes.md <<NOTES
+          | Platform | Download |
+          |---|---|
+          | macOS 11+ (Apple silicon and Intel) | \`peekmd-$VERSION-macos-universal.dmg\` |
+          | Windows x86_64 | \`peekmd-$VERSION-windows-x86_64.zip\` |
+          | Debian / Ubuntu 22.04+ | \`peekmd_${VERSION}_amd64.deb\`, \`peekmd_${VERSION}_arm64.deb\` |
+          | Other Linux (needs GTK 3 and WebKitGTK 4.1) | \`peekmd-$VERSION-linux-x86_64.tar.gz\`, \`peekmd-$VERSION-linux-aarch64.tar.gz\` |
+
+          **macOS:** the app is not notarised, so Gatekeeper blocks the first launch. Try to open it, then choose **Open Anyway** in System Settings › Privacy & Security.
+
+          **Windows:** the executable is unsigned, so SmartScreen may warn. It needs WebView2, which ships with Windows 11.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "peekmd $VERSION" --notes-file notes.md --generate-notes dist/*
