@@ -24,6 +24,11 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
+  <!-- Only the encryption built into macOS is used, for HTTPS. -->
+  <key>ITSAppUsesNonExemptEncryption</key><false/>
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>
